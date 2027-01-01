@@ -3,5 +3,7 @@ dist/
 dist-test/
 state/
 output/
+state-*/
+output-*/
 secrets/
 package-lock.json

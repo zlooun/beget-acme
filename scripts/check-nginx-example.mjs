@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 const root = path.resolve(import.meta.dirname, '..');
 const nginxImage = process.env.NGINX_TEST_IMAGE || 'nginx/nginx-unprivileged:1.31.7-alpine3.24';
-const fixtureImage = process.env.ACME_TEST_IMAGE || 'zloun/beget-acme:0.2.0';
+const fixtureImage = process.env.ACME_TEST_IMAGE || 'zloun/beget-acme:0.2.2';
 const name = `beget-nginx-test-${randomUUID()}`;
 const volume = `${name}-data`;
 

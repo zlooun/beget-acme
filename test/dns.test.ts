@@ -44,26 +44,36 @@ for (const converge of [true, false]) {
   });
 }
 
-test('foreign authoritative TXT still fails immediately without querying caches', async () => {
-  await assert.rejects(
-    waitForTXT({
-      name: '_acme-challenge.example.com',
-      authoritative: ['ns'],
-      recursive: ['cache'],
-      expected: ['new-token-1234'],
-      timeoutMs: 100,
-      logger: silent,
-      query: async (_, servers) => {
-        assert.deepEqual(servers, ['ns']);
+test('foreign authoritative records take priority over propagation lag in either order', async () => {
+  for (const [records, code] of [
+    [{ TXT: ['foreign-token'] }, 'DNS_FOREIGN_TXT'],
+    [{ MX: ['mail'] }, 'DNS_FOREIGN_RECORD'],
+  ] satisfies [DnsRecords, string][]) {
+    for (const authoritative of [
+      ['empty', 'foreign'],
+      ['foreign', 'empty'],
+    ]) {
+      await assert.rejects(
+        waitForTXT({
+          name: '_acme-challenge.example.com',
+          authoritative,
+          recursive: ['cache'],
+          expected: ['new-token-1234'],
+          timeoutMs: 100,
+          logger: silent,
+          query: async (_, servers) => {
+            assert.deepEqual(servers, authoritative);
 
-        return [row('ns', { TXT: ['foreign-token'] })];
-      },
-      sleep: async () => {
-        assert.fail('Must not retry foreign authoritative records');
-      },
-    }),
-    { code: 'DNS_FOREIGN_TXT' },
-  );
+            return servers.map((server) => row(server, server === 'empty' ? {} : records));
+          },
+          sleep: async () => {
+            assert.fail('Must not retry foreign authoritative records');
+          },
+        }),
+        { code },
+      );
+    }
+  }
 });
 test('DNS preflight stops when any record is visible', () => {
   assert.doesNotThrow(() => assertEmpty([row('ns1', { A: [], TXT: [] })]));

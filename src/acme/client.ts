@@ -1,9 +1,9 @@
 import { createAcmeTransport } from './transport.js';
 import { errorCode } from '../core/validation.js';
-import { parseDocument } from './types.js';
+import { parseDocument, parseProblem } from './types.js';
 import type { AcmeDocument } from './types.js';
 import type { HttpTransport } from '../core/validation.js';
-import { AppError, fail } from '../core/errors.js';
+import { AppError, dnsNxDomainError, fail } from '../core/errors.js';
 import { accountSigner, base64url } from './crypto.js';
 
 export const DIRECTORIES = Object.freeze({
@@ -18,7 +18,7 @@ export function retryDelay(value: string | null | undefined, now = Date.now()) {
 
   const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now;
 
-  return Number.isFinite(delay) ? Math.max(100, delay) : 2000;
+  return Number.isFinite(new Date(now + delay).getTime()) ? Math.max(100, delay) : 2000;
 }
 
 export interface ClientOptions {
@@ -144,7 +144,7 @@ export class AcmeClient {
         }
 
         try {
-          data = parseDocument(parsed);
+          data = response.ok ? parseDocument(parsed) : parseProblem(parsed);
         } catch (cause) {
           if (cause instanceof AppError && cause.code === 'ACME_RESPONSE_INVALID') {
             throw new AppError(cause.code, `${operation}: ${cause.message}`, { cause });
@@ -318,6 +318,10 @@ export class AcmeClient {
 
       if (accepted.includes(status)) {
         return result;
+      }
+
+      if (status === 'invalid' && result.data.dnsProblem === 'NXDOMAIN') {
+        throw dnsNxDomainError();
       }
 
       if (!pending.includes(status)) {

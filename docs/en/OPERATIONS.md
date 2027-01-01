@@ -7,12 +7,46 @@ and independent state-a/output-a/state-b/output-b directories. Prepare ownership
 Run docker compose --project-directory . -f examples/compose.multiple.yml up -d --build
 from the repository root. Do not overlap challenge names; apex and wildcard share one name.
 For rootless Docker account for host UID mapping.
-[Image-only Compose](../../examples/compose.image.yml) defaults to `zloun/beget-acme:0.2.1`;
+[Image-only Compose](../../examples/compose.image.yml) defaults to `zloun/beget-acme:0.2.2`;
 BEGET_ACME_IMAGE can override the tag. It runs as root and creates missing directories.
 Use --project-directory . -f examples/compose.image.yml consistently. After panel inspection,
 set `ACME_ACCEPT_DNS_REPLACEMENT=true` and use `up -d`. A preliminary staging run with
 `run --rm beget-acme run --staging --once --accept-dns-replacement` is optional.
 unless-stopped restores the service after daemon restart; recovery guards and retry deadlines persist.
+
+## CONFIG_DNS_CONSENT
+
+Since 0.2.1 the application accepts only the exact values `true` and `false`. It checks
+them before contacting Beget, even with saved approval. Empty values, `yes`, `no`, `True`,
+whitespace and literal quotes in the value trigger the error.
+
+From the Compose project directory on the NAS, compare the existing container with the
+current project settings. Use the same project options and Compose files as at startup.
+The first command works during a restart loop. The second runs only Node.js in a temporary
+container. Both display only this variable.
+
+```sh
+docker inspect -f '{{range .Config.Env}}{{if eq (index (split . "=") 0) "ACME_ACCEPT_DNS_REPLACEMENT"}}{{printf "%q" .}}{{end}}{{end}}' "$(docker compose ps -aq beget-acme)"
+docker compose run --rm --no-deps --entrypoint node beget-acme -p 'JSON.stringify(process.env.ACME_ACCEPT_DNS_REPLACEMENT)'
+```
+
+- If the first prints `"ACME_ACCEPT_DNS_REPLACEMENT=yes"` and the second prints `"true"`,
+  the container still has its old environment. Restarting keeps that environment.
+- If the second value is also wrong, check the service's `env_file` path. Keep one entry
+  in the correct `.env`. Check Compose `environment` and NAS project settings for overrides.
+- With matching saved approval you can remove the line entirely or set
+  `ACME_ACCEPT_DNS_REPLACEMENT=false`. When unset, the first command prints a blank line
+  and the second prints `undefined`. For new approval after inspecting the dedicated DNS
+  names, set `ACME_ACCEPT_DNS_REPLACEMENT=true`. In a NAS value field, enter only `true`.
+  The quotes in command output delimit the string.
+
+Verify that the same directories are mounted at `/state` and `/output`. Recreate the
+service from the updated project and check fresh logs. Keep the existing volumes.
+
+```sh
+docker compose up -d --force-recreate beget-acme
+docker compose logs --since 2m beget-acme
+```
 
 ## Timers
 
@@ -95,7 +129,7 @@ guarantees because directory fsync is unavailable through this implementation.
 
 ## Container user and permissions
 
-Image `0.2.1` and Compose default to `0:0` (root). Set both APP_UID/APP_GID for non-root without rebuilding. For direct
+Image `0.2.2` and Compose default to `0:0` (root). Set both APP_UID/APP_GID for non-root without rebuilding. For direct
 `docker run`, use `--user`; these environment variables are read only by Compose.
 Set bind-directory ownership on the host; no automatic chown is performed.
 File-based secrets must also be readable by the selected
@@ -127,6 +161,18 @@ about the problem and do not grant write permission. `status --check` returns no
 approval. JSON error events expose `code` and optional `hint` fields.
 Use the original approved configuration for `cleanup`; inspecting a changed configuration does
 not authorize cleanup of the old scope.
+
+`BEGET_AUTH_ERROR` means Beget rejected API authentication (`AUTH_ERROR`). In the Beget
+control panel, check that API authentication is enabled and the service's IP address is
+allowed. Verify the configured login and separate API password. Run `doctor` to check
+access without changing DNS or requesting a certificate.
+
+`status --check` checks the selected environment's certificate, matching private key
+and the format of every certificate in `fullchain.pem`. A read error in the other
+environment produces a warning. Both environments still share the DNS journal and lock.
+
+`ACME_DNS_NXDOMAIN` means the CA could not resolve the TXT record name during DNS-01
+validation. Check DNS propagation, negative caching and the recovery journal before retrying.
 
 `DNS_MUTATION_UNCERTAIN` reports the name, phase and timestamp. Empty DNS cannot prove that
 an unacknowledged Beget request will not appear later. Preserve state, inspect authoritative DNS

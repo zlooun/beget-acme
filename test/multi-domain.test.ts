@@ -122,7 +122,12 @@ async function setup() {
   return { dir, config, app, store, beget, writes, records, zones, controller };
 }
 
-async function certificate(dir: string, identities = domains, lifetime = 10) {
+async function certificate(
+  dir: string,
+  identities = domains,
+  lifetime = 10,
+  environment = 'production',
+) {
   const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
     'sign',
     'verify',
@@ -147,7 +152,7 @@ async function certificate(dir: string, identities = domains, lifetime = 10) {
   await saveCertificate(
     '-----BEGIN PRIVATE KEY-----\n' + exported.toString('base64') + '\n-----END PRIVATE KEY-----\n',
     cert.toString('pem'),
-    path.join(dir, 'output', 'production'),
+    path.join(dir, 'output', environment),
     identities,
   );
 }
@@ -359,6 +364,73 @@ test('health check accepts active renewal lock but rejects missing certificate a
     await assert.rejects(app.status(true), { code: 'STATUS_NOT_READY' });
   });
 });
+
+for (const environment of ['production', 'staging'] as const) {
+  test(`a damaged certificate in the other environment does not fail ${environment} health`, async () => {
+    await fixture(async ({ config, dir }) => {
+      const other = environment === 'production' ? 'staging' : 'production';
+      await certificate(dir, domains, 10, environment);
+      const broken = path.join(config.outputDir, other, 'current');
+      await fs.mkdir(broken, { recursive: true });
+      await fs.writeFile(path.join(broken, 'fullchain.pem'), 'broken certificate');
+      const warnings: string[] = [];
+      const store = new OperationStore(dir, environment);
+      const app = new Application({ ...config, environment }, store, {
+        logger: { ...logger, warn: (message) => warnings.push(message) },
+      });
+      assert.equal(await app.status(true), true);
+      assert(warnings.some((line) => line.includes(other) && line.includes('CERT_READ_FAILED')));
+      await store.writeJournal({
+        name: names[0]!,
+        values: ['token-first-1234'],
+        phase: 'prepared',
+      });
+      await assert.rejects(app.status(true), { code: 'STATUS_NOT_READY' });
+      const damaged = new Application(
+        { ...config, environment: other },
+        new OperationStore(dir, other),
+        { logger },
+      );
+      await assert.rejects(damaged.status(true), { code: 'CERT_READ_FAILED' });
+    });
+  });
+}
+
+for (const scenario of ['missing', 'changed SAN', 'valid', 'rate limited'] as const) {
+  test(`service restart with a saved deadline and ${scenario} certificate state`, async () => {
+    await fixture(async ({ app, config, controller, dir, store }) => {
+      if (scenario === 'valid' || scenario === 'changed SAN') {
+        await certificate(dir, scenario === 'valid' ? domains : ['example.com']);
+      }
+
+      const now = Date.now();
+      await store.setRetry(now + 7200000, scenario === 'rate limited' ? 'ACME_RATE_LIMIT' : 'OK');
+      const steps: string[] = [];
+      await assert.rejects(
+        runService(config, store, {
+          logger,
+          signal: controller.signal,
+          now: () => now,
+          recover: () => app.recover(),
+          work: async () => {
+            steps.push('check');
+          },
+          sleep: async (ms) => {
+            steps.push(`sleep ${ms}`);
+            controller.abort();
+          },
+        }),
+        { code: 'OPERATION_ABORTED' },
+      );
+      assert.deepEqual(
+        steps,
+        scenario === 'missing' || scenario === 'changed SAN'
+          ? ['check', `sleep ${config.schedulerIntervalMs}`]
+          : ['sleep 7200000'],
+      );
+    });
+  });
+}
 
 test('shutdown interrupts long scheduler sleep', async () => {
   const controller = new AbortController();

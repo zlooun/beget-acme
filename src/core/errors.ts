@@ -16,6 +16,17 @@ export class AppError extends Error {
   }
 }
 
+export function dnsNxDomainError(cause?: unknown): AppError {
+  return new AppError(
+    'ACME_DNS_NXDOMAIN',
+    'The CA could not resolve the DNS-01 TXT name (NXDOMAIN).',
+    {
+      hint: 'Verify DNS propagation, negative caching and the recovery journal before ordering again.',
+      cause,
+    },
+  );
+}
+
 /** Only expose sanitized provider/status information, never request bodies. */
 export function messageFor(error: unknown): AppError {
   if (error instanceof AppError) {
@@ -27,14 +38,7 @@ export function messageFor(error: unknown): AppError {
   const raw = (error instanceof Error ? error.message : '').toLowerCase();
 
   if (raw.includes('nxdomain')) {
-    return new AppError(
-      'ACME_DNS_NXDOMAIN',
-      'The CA could not resolve the DNS-01 TXT name (NXDOMAIN).',
-      {
-        hint: 'Verify DNS propagation, negative caching and the recovery journal before ordering again.',
-        cause: error,
-      },
-    );
+    return dnsNxDomainError(error);
   }
 
   if (/rate.?limit|too many requests|too many failed authorizations|\b429\b/.test(raw)) {

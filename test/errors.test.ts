@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { messageFor, AppError } from '../src/core/errors.js';
+
+test('CLI errors do not echo unknown arguments in text or JSON logs', () => {
+  const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+
+  for (const args of [[], ['--json']]) {
+    for (const [input, code] of [
+      ['--BEGET_PASSWORD=private-value', 'CLI_UNKNOWN_OPTION'],
+      ['private-value', 'CLI_UNKNOWN_COMMAND'],
+    ] as const) {
+      const result = spawnSync(process.execPath, [cli, input, ...args], { encoding: 'utf8' });
+      assert.equal(result.status, 1);
+      assert(result.stderr.includes(code));
+      assert.doesNotMatch(result.stdout + result.stderr, /private-value/);
+    }
+  }
+});
 
 test('ACME NXDOMAIN is human-readable and does not copy the server body', () => {
   const error = new Error(

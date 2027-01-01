@@ -19,6 +19,10 @@ This is an independent project, not an official Beget product or a Docker Offici
 
 ## Quick start
 
+> **Upgrading from 0.2.0 to 0.2.2?** Replace `yes` with `true` or `no` with `false` in
+> `ACME_ACCEPT_DNS_REPLACEMENT` and [recreate the container](#upgrading).
+> For `CONFIG_DNS_CONSENT`, [compare the container and project settings](OPERATIONS.md#config_dns_consent).
+
 You need a domain managed by Beget DNS, API access, and outbound connectivity to Beget,
 Let's Encrypt and DNS servers. Issuance does not require inbound ports 80/443:
 domain ownership is verified using temporary TXT records (DNS-01).
@@ -65,7 +69,7 @@ curl -fsSL https://raw.githubusercontent.com/zlooun/beget-acme/main/examples/com
 
 Alternatively, save the [published-image Compose example](../../examples/compose.image.yml)
 as `compose.yaml`. A NAS interface can create the same working directory and files.
-Compose already selects the published `zloun/beget-acme:0.2.1` image;
+Compose already selects the published `zloun/beget-acme:0.2.2` image;
 `BEGET_ACME_IMAGE` can override the tag but is not required for first startup.
 
 **2. Create `.env` next to it** with the four settings above.
@@ -113,7 +117,7 @@ The `node` and `npm` commands also work in Windows PowerShell.
 **1. Get the source and build:**
 
 ```sh
-git clone --branch v0.2.1 --depth 1 https://github.com/zlooun/beget-acme.git
+git clone --branch v0.2.2 --depth 1 https://github.com/zlooun/beget-acme.git
 cd beget-acme
 npm ci
 npm run build
@@ -216,7 +220,7 @@ operator intervention: retries do not bypass safety checks.
 Help needs no configuration or credentials:
 
 ```sh
-docker run --rm zloun/beget-acme:0.2.1 --help
+docker run --rm zloun/beget-acme:0.2.2 --help
 node dist/cli.js --help
 ```
 
@@ -387,6 +391,7 @@ Add `--staging` to inspect the test environment.
 | Symptom                            | What to check                                                                                         |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `CONFIG_DOMAIN_REQUIRED`           | Pass `.env` to the application using Compose `env_file` or `node --env-file`                          |
+| `CONFIG_DNS_CONSENT`               | [Check the value in the container](OPERATIONS.md#config_dns_consent) and recreate the service         |
 | `Permission denied`                | UID/GID, file and directory traversal permissions, NAS ACLs, TLS server access to the key             |
 | `OPERATION_LOCKED`                 | Look for another instance using the same state; do not remove lock files                              |
 | `getData inventory unavailable`    | The API did not return an inventory; it does not prove emptiness. Inspect the exact name in the panel |
@@ -399,14 +404,20 @@ unfinished work: see [recovery and its limits](OPERATIONS.md#recovery-after-inte
 
 ## Upgrading
 
+**Upgrading from 0.2.0?** Check `ACME_ACCEPT_DNS_REPLACEMENT` in your project's `.env`.
+Since 0.2.1 only lowercase `true` and `false` are accepted. Replace `yes` with `true` only
+for inspected, dedicated DNS names. Replace `no` with `false`. With matching saved approval
+you can remove the entire line. An empty value fails validation. Keep your existing
+`APP_UID` and `APP_GID` for non-root deployments.
+
 Back up `state` and `output`, preserving links, ownership and permissions.
 For Docker, choose a tag from [releases](https://github.com/zlooun/beget-acme/releases),
 update `BEGET_ACME_IMAGE` in `.env`, then run:
 
 ```sh
 docker compose pull beget-acme
-docker compose up -d beget-acme
-docker compose logs --tail 100 beget-acme
+docker compose up -d --force-recreate beget-acme
+docker compose logs --since 2m beget-acme
 ```
 
 Keep state: it contains account keys and recovery data. Store it on a local filesystem,

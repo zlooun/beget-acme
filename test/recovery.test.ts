@@ -73,6 +73,41 @@ test('invalid marker is preserved before restoring an independently validated lo
   });
 });
 
+test('restart resumes a valid pending publication before an empty current was moved', async () => {
+  await fixture(async (dir, version) => {
+    const current = path.join(dir, 'current');
+    const marker = path.join(dir, 'pending-publication.json');
+    await fs.unlink(current);
+    await fs.mkdir(current);
+    await fs.writeFile(marker, JSON.stringify({ version }));
+    const restored = await recoverCertificateState(dir, ['example.com'], () => undefined);
+    assert.equal(restored?.path, path.join(dir, version));
+    assert.equal(await fs.realpath(current), await fs.realpath(path.join(dir, version)));
+    assert((await fs.readdir(dir)).some((name) => name.startsWith('current-quarantine-')));
+    await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
+    assert.equal(await recoverCertificateState(dir, ['example.com'], () => undefined), undefined);
+  });
+});
+
+test('recovery skips damaged versions and restores a usable local pair', async () => {
+  await fixture(async (dir, version) => {
+    const valid = path.join(dir, 'cert-good');
+    const broken = path.join(dir, version);
+    await fs.cp(broken, valid, { recursive: true });
+    await fs.copyFile(path.join(broken, 'fullchain.pem'), path.join(broken, 'privkey.pem'));
+    const pending = path.join(dir, 'cert-broken');
+    await fs.cp(valid, pending, { recursive: true });
+    await fs.appendFile(path.join(pending, 'fullchain.pem'), '\n-----BEGIN CERTIFICATE-----\n');
+    await fs.writeFile(
+      path.join(dir, 'pending-publication.json'),
+      JSON.stringify({ version: path.basename(pending) }),
+    );
+    const restored = await recoverCertificateState(dir, ['example.com'], () => undefined);
+    assert.equal(restored?.path, valid);
+    assert.equal(await fs.realpath(path.join(dir, 'current')), await fs.realpath(valid));
+  });
+});
+
 test('invalid marker without a matching pair blocks issuance and is not discarded', async () => {
   await fixture(async (dir) => {
     await fs.writeFile(path.join(dir, 'pending-publication.json'), '{invalid');
@@ -95,7 +130,7 @@ test('damaged current key is preserved and does not get mistaken for a valid can
 });
 
 test('unexpected nonempty current directory is never removed', async () => {
-  await fixture(async (dir) => {
+  await fixture(async (dir, version) => {
     await fs.unlink(path.join(dir, 'current'));
     await fs.mkdir(path.join(dir, 'current'));
     await fs.writeFile(path.join(dir, 'current', 'unrelated'), 'keep');
@@ -103,6 +138,13 @@ test('unexpected nonempty current directory is never removed', async () => {
       recoverCertificateState(dir, ['example.com'], () => undefined),
       { code: 'CERT_POINTER_INVALID' },
     );
+    const marker = path.join(dir, 'pending-publication.json');
+    await fs.writeFile(marker, JSON.stringify({ version }));
+    await assert.rejects(
+      recoverCertificateState(dir, ['example.com'], () => undefined),
+      { code: 'CERT_PUBLISH_FAILED' },
+    );
+    assert.equal(await fs.readFile(marker, 'utf8'), JSON.stringify({ version }));
     assert.equal(await fs.readFile(path.join(dir, 'current', 'unrelated'), 'utf8'), 'keep');
   });
 });

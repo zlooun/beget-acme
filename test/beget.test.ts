@@ -3,6 +3,7 @@ import { string } from '../src/core/validation.js';
 import { errorCode } from '../src/core/validation.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { AppError } from '../src/core/errors.js';
 import { BegetClient } from '../src/providers/beget.js';
 
 function makeClient(transport: HttpTransport) {
@@ -49,6 +50,73 @@ test('guard refuses apex and arbitrary DNS names before contacting Beget', async
   await assert.rejects(client.replaceTXT('www.example.com', []), /not allowed/);
 });
 
+test('Beget AUTH_ERROR without an answer gives safe guidance for reads and writes', async () => {
+  const client = makeClient(async () =>
+    Response.json({
+      status: 'error',
+      error_code: 'AUTH_ERROR',
+      error_text: 'Invalid password for api-login: special&secret=1',
+    }),
+  );
+  const name = '_acme-challenge.example.com';
+
+  function authError(error: unknown) {
+    assert(error instanceof AppError);
+    assert.equal(error.code, 'BEGET_AUTH_ERROR');
+    assert.match(error.message, /AUTH_ERROR/);
+    assert.match(error.hint ?? '', /API authentication/);
+    assert.match(error.hint ?? '', /API password/);
+    assert.doesNotMatch(`${error.message} ${error.hint}`, /api-login|secret|Invalid password/);
+
+    return true;
+  }
+
+  await assert.rejects(client.assertRootZone('example.com'), authError);
+  await assert.rejects(client.describe(name), authError);
+  await assert.rejects(client.replaceTXT(name, ['token-abc123456']), authError);
+});
+
+test('request errors cannot be mistaken for an unreadable zone or expose response text', async () => {
+  for (const code of ['INCORRECT_REQUEST', 'NO_SUCH_METHOD', 'METHOD_FAILED', 'SECRET_VALUE']) {
+    const client = makeClient(async () =>
+      Response.json({ status: 'error', error_code: code, error_text: 'secret' }),
+    );
+    await assert.rejects(client.describe('_acme-challenge.example.com'), (error) => {
+      assert(error instanceof AppError);
+      assert.equal(error.code, 'BEGET_API_ERROR');
+      assert.doesNotMatch(error.message, /secret/i);
+
+      if (code === 'INCORRECT_REQUEST' || code === 'NO_SUCH_METHOD') {
+        assert(error.message.includes(code));
+      }
+
+      return true;
+    });
+  }
+});
+
+test('malformed Beget responses still fail closed', async () => {
+  const errors = [{ error_code: 'METHOD_FAILED' }];
+
+  for (const data of [
+    { status: 'success' },
+    { status: 'error' },
+    { status: 'error', error_code: 42 },
+    { status: 'unknown', answer: { status: 'error', errors } },
+    { status: 'success', answer: { status: 'unknown', errors } },
+    { status: 'success', error_code: 'ACCESS_DENIED', answer: { status: 'error', errors } },
+    { status: 'success', answer: { status: 'error', error_code: 'ACCESS_DENIED', errors } },
+    { status: 'success', answer: { status: 'error', errors: [] } },
+    { status: 'success', answer: { status: 'success', errors, result: {} } },
+    { status: 'success', answer: { status: 'error', errors: [...errors, null] } },
+  ]) {
+    const client = makeClient(async () => Response.json(data));
+    const expected = { code: 'BEGET_BAD_RESPONSE' };
+    await assert.rejects(client.describe('_acme-challenge.example.com'), expected);
+    await assert.rejects(client.assertRootZone('example.com'), expected);
+  }
+});
+
 test('getData METHOD_FAILED is a known unreadable-zone outcome, not proof of emptiness', async () => {
   const client = makeClient(async () =>
     Response.json({
@@ -65,15 +133,75 @@ test('getData METHOD_FAILED is a known unreadable-zone outcome, not proof of emp
   });
 });
 
-test('does not put HTTP response bodies in error messages', async () => {
-  const client = makeClient(async () => new Response('', { status: 403 }));
+test('mixed errors never permit an unreadable Beget inventory', async () => {
+  const errors = [{ error_code: 'METHOD_FAILED' }, { error_code: 'ACCESS_DENIED' }];
+
+  for (const list of [errors, errors.toReversed()]) {
+    const client = makeClient(async () =>
+      Response.json({ status: 'success', answer: { status: 'error', errors: list } }),
+    );
+    await assert.rejects(client.describe('_acme-challenge.example.com'), {
+      code: 'BEGET_GETDATA_FAILED',
+      message: /ACCESS_DENIED/,
+    });
+  }
+});
+
+test('Beget cancels HTTP error bodies without exposing them or hiding the HTTP status', async () => {
+  const denied = makeClient(async () => new Response('secret', { status: 403 }));
+  await assert.rejects(denied.assertRootZone('example.com'), {
+    code: 'BEGET_HTTP_ERROR',
+    message: 'Beget returned HTTP 403.',
+  });
+  let cancelled = 0;
+  const client = makeClient(
+    async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled++;
+            throw Error('secret');
+          },
+        }),
+        { status: 429 },
+      ),
+  );
+  await assert.rejects(client.describe('_acme-challenge.example.com'), {
+    code: 'BEGET_READ_RETRYABLE',
+    message: 'Beget returned HTTP 429.',
+  });
+  await assert.rejects(client.replaceTXT('_acme-challenge.example.com', []), {
+    code: 'BEGET_HTTP_ERROR',
+    message: 'Beget returned HTTP 429.',
+  });
+  assert.equal(cancelled, 2);
+});
+
+test('interrupted Beget response streams are transport failures, malformed JSON is not', async () => {
+  const client = makeClient(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(Error('secret'));
+          },
+        }),
+      ),
+  );
+  await assert.rejects(client.assertRootZone('example.com'), {
+    code: 'BEGET_READ_RETRYABLE',
+    hint: 'Check HTTPS connectivity to the Beget API.',
+  });
   await assert.rejects(client.replaceTXT('_acme-challenge.example.com', []), (error) => {
-    assert.equal(errorCode(error), 'BEGET_HTTP_ERROR');
-    assert(error instanceof Error);
-    assert(!error.message.includes('secret'));
+    assert.equal(errorCode(error), 'BEGET_NETWORK_ERROR');
+    assert(error instanceof AppError);
+    assert.doesNotMatch(`${error.message} ${error.hint}`, /secret/);
+    assert.match(error.hint ?? '', /unknown/);
 
     return true;
   });
+  const invalid = makeClient(async () => new Response('{'));
+  await assert.rejects(invalid.assertRootZone('example.com'), { code: 'BEGET_BAD_RESPONSE' });
 });
 
 test('root flags accept documented numeric values and errors preserve sanitized provider code', async () => {
@@ -94,13 +222,13 @@ test('root flags accept documented numeric values and errors preserve sanitized 
     }),
   );
   await assert.rejects(denied.assertRootZone('example.com'), /ACCESS_DENIED/);
-  const falseFlag = makeClient(async () =>
+  const invalidFlag = makeClient(async () =>
     Response.json({
       status: 'success',
       answer: { status: 'success', result: { is_beget_dns: '1', is_under_control: 0 } },
     }),
   );
-  await assert.rejects(falseFlag.assertRootZone('example.com'), { code: 'BEGET_ROOT_NOT_MANAGED' });
+  await assert.rejects(invalidFlag.assertRootZone('example.com'), { code: 'BEGET_BAD_RESPONSE' });
 });
 
 test('missing record inventory remains unknown; explicit empty inventory is readable', async () => {

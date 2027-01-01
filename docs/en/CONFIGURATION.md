@@ -116,6 +116,10 @@ CNAME delegation is unsupported.
 
 ## Scheduler
 
+On restart the service recovers local files and DNS first. If there is no valid certificate
+matching the configured domains, it skips the delay saved after a previous success and
+checks immediately. Error deadlines including `Retry-After` still apply.
+
 One sequential loop waits ACME_SCHEDULE_INTERVAL_MS (12 hours) after success and
 ACME_RETRY_INTERVAL_MS (1 hour) after any operational failure. CA Retry-After can extend
 the delay. There is no attempt limit. Mode and next check time persist across restarts.

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createPrivateKey } from 'node:crypto';
+import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { X509CertificateGenerator, SubjectAlternativeNameExtension } from '@peculiar/x509';
 const webcrypto = globalThis.crypto;
 import {
@@ -15,38 +15,99 @@ import {
   recoverCertificatePublication,
 } from '../src/core/store.js';
 
+async function certificatePair() {
+  const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ]);
+  const key = createPrivateKey({
+    key: Buffer.from(await webcrypto.subtle.exportKey('pkcs8', keys.privateKey)),
+    format: 'der',
+    type: 'pkcs8',
+  }).export({ format: 'pem', type: 'pkcs8' });
+  const cert = (
+    await X509CertificateGenerator.createSelfSigned(
+      {
+        serialNumber: '01',
+        name: 'CN=example.com',
+        keys,
+        signingAlgorithm: { name: 'ECDSA', hash: 'SHA-256' },
+        notBefore: new Date(Date.now() - 1000),
+        notAfter: new Date(Date.now() + 30 * 86400000),
+        extensions: [
+          new SubjectAlternativeNameExtension([
+            { type: 'dns', value: 'example.com' },
+            { type: 'dns', value: '*.example.com' },
+          ]),
+        ],
+      },
+      webcrypto,
+    )
+  ).toString('pem');
+
+  return { key, cert };
+}
+
+test('public keys and certificates are rejected as private keys on publication and read', async () => {
+  const { key, cert } = await certificatePair();
+  const publicPem = createPublicKey(key).export({ format: 'pem', type: 'spki' });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beget-key-'));
+
+  try {
+    const chain = path.join(dir, 'fullchain.pem');
+    await fs.writeFile(chain, cert);
+
+    for (const invalidKey of [publicPem, cert]) {
+      await assert.rejects(saveCertificate(invalidKey, cert, dir, 'example.com'), {
+        code: 'CERT_INVALID',
+      });
+      await fs.writeFile(path.join(dir, 'privkey.pem'), invalidKey);
+      await assert.rejects(certificateStatus(chain), { code: 'CERT_KEY_UNREADABLE' });
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('every certificate block must parse and fullchain must contain only certificates', async () => {
+  const { key, cert } = await certificatePair();
+  const second = await certificatePair();
+  const chain = `${cert.trim()}\r\n\r\n${second.cert.trim()}\r\n`;
+  assert(validateCertificate(key, Buffer.from(chain), 'example.com'));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beget-chain-'));
+
+  try {
+    const file = path.join(dir, 'fullchain.pem');
+    await fs.writeFile(path.join(dir, 'privkey.pem'), key, { mode: 0o600 });
+    await fs.writeFile(file, chain);
+    assert.equal((await certificateStatus(file)).present, true);
+
+    for (const rest of [
+      second.cert.slice(0, 120),
+      '-----BEGIN CERT',
+      '-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----',
+      'trailing text',
+      key.toString(),
+    ]) {
+      const invalid = `${cert.trim()}\n${rest}`;
+      await assert.rejects(saveCertificate(key, invalid, dir, 'example.com'), {
+        code: 'CERT_INVALID',
+      });
+      await fs.writeFile(file, invalid);
+      await assert.rejects(certificateStatus(file), { code: 'CERT_READ_FAILED' });
+    }
+
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['fullchain.pem', 'privkey.pem']);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('cert publishing checks key match, SAN, permissions and current pointer', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beget-cert-'));
 
   try {
-    const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-      'sign',
-      'verify',
-    ]);
-    const key = createPrivateKey({
-      key: Buffer.from(await webcrypto.subtle.exportKey('pkcs8', keys.privateKey)),
-      format: 'der',
-      type: 'pkcs8',
-    }).export({ format: 'pem', type: 'pkcs8' });
-    const cert = (
-      await X509CertificateGenerator.createSelfSigned(
-        {
-          serialNumber: '01',
-          name: 'CN=example.com',
-          keys,
-          signingAlgorithm: { name: 'ECDSA', hash: 'SHA-256' },
-          notBefore: new Date(Date.now() - 1000),
-          notAfter: new Date(Date.now() + 30 * 86400000),
-          extensions: [
-            new SubjectAlternativeNameExtension([
-              { type: 'dns', value: 'example.com' },
-              { type: 'dns', value: '*.example.com' },
-            ]),
-          ],
-        },
-        webcrypto,
-      )
-    ).toString('pem');
+    const { key, cert } = await certificatePair();
     assert(validateCertificate(key, cert, 'example.com'));
     assert.throws(
       () => validateCertificate(key, cert, 'wrong.example.com'),

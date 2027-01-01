@@ -1,7 +1,7 @@
 {
   "name": "beget-acme",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Safe DNS-01 wildcard certificate automation for Beget DNS",
   "type": "module",
   "license": "MIT",
@@ -45,13 +45,25 @@
     "typescript-eslint": "8.72.0"
   },
   "files": [
-    "dist/",
+    "dist/**/*.js",
+    "dist/**/*.js.map",
     ".env.example",
     "README.md",
-    "docs/",
+    "docs/en/*.md",
+    "docs/ru/*.md",
     "SECURITY.md",
     "CHANGELOG.md",
     "LICENSE",
-    "examples/"
+    "examples/beget-acme.service",
+    "examples/beget-acme.timer",
+    "examples/compose.image.yml",
+    "examples/compose.multiple.yml",
+    "examples/compose.nginx.yml",
+    "examples/compose.secrets.yml",
+    "examples/nginx-unprivileged.conf",
+    "examples/nginx.conf",
+    "examples/nginx.env.example",
+    "examples/reload-if-changed.sh",
+    "examples/start-with-reload.sh"
   ]
 }

@@ -1,6 +1,6 @@
 services:
   beget-acme:
-    image: ${BEGET_ACME_IMAGE:-zloun/beget-acme:0.2.1}
+    image: ${BEGET_ACME_IMAGE:-zloun/beget-acme:0.2.2}
     user: '${APP_UID:-0}:${APP_GID:-0}'
     init: true
     stop_grace_period: 90s

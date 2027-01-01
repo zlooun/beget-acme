@@ -4,7 +4,7 @@ import { openSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { createPublicKey, randomBytes, X509Certificate } from 'node:crypto';
+import { createPrivateKey, randomBytes, X509Certificate } from 'node:crypto';
 import { AppError, fail } from './errors.js';
 
 function permissionError(error: unknown): boolean {
@@ -219,6 +219,7 @@ export class OperationStore {
       if (
         typeof state.notBefore !== 'number' ||
         !Number.isSafeInteger(state.notBefore) ||
+        !Number.isFinite(new Date(state.notBefore).getTime()) ||
         typeof state.code !== 'string'
       ) {
         fail('RETRY_STATE_INVALID', 'Invalid persisted renewal delay.');
@@ -390,18 +391,43 @@ export class OperationStore {
   }
 }
 
+/** X509Certificate reads only the first PEM block. Verify every block and reject extra data. */
+function parseCertificateChain(chain: string | Buffer): X509Certificate {
+  const blocks = chain.toString().split(/\n(?=-----BEGIN CERTIFICATE-----)/);
+  let leaf: X509Certificate | undefined;
+
+  for (const block of blocks) {
+    const certificate = new X509Certificate(block);
+
+    // Compare canonical PEM without depending on line wrapping or CRLF.
+    if (block.replace(/\s/g, '') !== certificate.toString().replace(/\s/g, '')) {
+      throw new Error('Unexpected data in the certificate chain.');
+    }
+
+    leaf ??= certificate;
+  }
+
+  if (!leaf) {
+    throw new Error('Empty certificate chain.');
+  }
+
+  return leaf;
+}
+
+function checkCertificateKey(certificate: X509Certificate, key: string | Buffer) {
+  if (!certificate.checkPrivateKey(createPrivateKey(key))) {
+    fail('CERT_KEY_MISMATCH', 'Certificate and private key do not match.');
+  }
+}
+
 export async function certificateStatus(file: string) {
   try {
     const pem = await fs.readFile(file, 'utf8');
-    const cert = new X509Certificate(pem);
+    const cert = parseCertificateChain(pem);
 
     try {
       const key = await fs.readFile(path.join(path.dirname(file), 'privkey.pem'));
-      const actual = createPublicKey(key).export({ type: 'spki', format: 'der' });
-
-      if (!actual.equals(cert.publicKey.export({ type: 'spki', format: 'der' }))) {
-        fail('CERT_KEY_MISMATCH', 'Stored certificate and private key do not match.');
-      }
+      checkCertificateKey(cert, key);
     } catch (cause) {
       requireFileAccess(cause);
 
@@ -446,28 +472,17 @@ export function validateCertificate(
   domain: string | string[],
 ) {
   try {
-    const cert = new X509Certificate(chain);
-    const san = cert.subjectAltName ?? '';
-    const names = san
-      .split(/,\s*/)
-      .filter((name) => name.startsWith('DNS:'))
-      .map((name) => name.slice(4));
-
+    const cert = parseCertificateChain(chain);
     const expected = typeof domain === 'string' ? [domain, `*.${domain}`] : domain;
 
-    if (names.length !== expected.length || !expected.every((name) => names.includes(name))) {
+    if (!certificateNamesMatch(cert, expected)) {
       fail(
         'CERT_SAN_MISMATCH',
         'Issued certificate does not contain the exact requested DNS identities.',
       );
     }
 
-    const keyPublic = createPublicKey(key).export({ type: 'spki', format: 'der' });
-    const certPublic = cert.publicKey.export({ type: 'spki', format: 'der' });
-
-    if (!keyPublic.equals(certPublic)) {
-      fail('CERT_KEY_MISMATCH', 'Certificate and private key do not match.');
-    }
+    checkCertificateKey(cert, key);
 
     if (new Date(cert.validTo).getTime() <= Date.now()) {
       fail('CERT_EXPIRED', 'Issued certificate is already expired.');
@@ -525,6 +540,13 @@ export async function saveCertificate(
   return published;
 }
 
+/** Preserve a broken pointer or an empty directory without touching any target files. */
+async function quarantineCurrent(dir: string) {
+  const suffix = `${Date.now()}-${randomBytes(8).toString('hex')}`;
+  await fs.rename(path.join(dir, 'current'), path.join(dir, `current-quarantine-${suffix}`));
+  await syncDirectory(dir);
+}
+
 /** Resume only a recorded, fully written and validated certificate publication. */
 export async function recoverCertificatePublication(dir: string, domain: string | string[]) {
   const marker = path.join(dir, 'pending-publication.json');
@@ -563,6 +585,13 @@ export async function recoverCertificatePublication(dir: string, domain: string 
       await syncDirectory(dir);
 
       return { path: target, current, certificate };
+    }
+
+    // A crash may leave the marker durable before an empty directory was moved.
+    const pointer = await fs.lstat(current);
+
+    if (pointer.isDirectory() && !pointer.isSymbolicLink() && !(await fs.readdir(current)).length) {
+      await quarantineCurrent(dir);
     }
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') {
@@ -724,12 +753,10 @@ export async function recoverCertificateState(
 
   const current = path.join(dir, 'current');
   let currentExists = false;
-  let currentIsLink = false;
 
   try {
     const pointer = await fs.lstat(current);
     currentExists = true;
-    currentIsLink = pointer.isSymbolicLink();
 
     if (!pointer.isSymbolicLink()) {
       // File-manager copies sometimes turn the pointer into an empty directory.
@@ -837,9 +864,8 @@ export async function recoverCertificateState(
     return undefined;
   }
 
-  const suffix = `${Date.now()}-${randomBytes(8).toString('hex')}`;
-
   if (pendingError) {
+    const suffix = `${Date.now()}-${randomBytes(8).toString('hex')}`;
     await fs.rename(
       path.join(dir, 'pending-publication.json'),
       path.join(dir, `publication-quarantine-${suffix}.json`),
@@ -850,20 +876,8 @@ export async function recoverCertificateState(
     );
   }
 
-  if (selected) {
-    await atomicWrite(
-      path.join(dir, 'pending-publication.json'),
-      JSON.stringify({ version: selected.version }),
-    );
-  }
-
-  if (currentExists && (!selected || !currentIsLink)) {
-    // Preserve the pointer/empty directory, never move or delete its target files.
-    await fs.rename(current, path.join(dir, `current-quarantine-${suffix}`));
-    await syncDirectory(dir);
-  }
-
   if (!selected) {
+    await quarantineCurrent(dir);
     warn(
       'Recovery: preserved broken current pointer; no matching local pair exists. Initial issuance mode may request a new certificate.',
     );
@@ -871,6 +885,10 @@ export async function recoverCertificateState(
     return undefined;
   }
 
+  await atomicWrite(
+    path.join(dir, 'pending-publication.json'),
+    JSON.stringify({ version: selected.version }),
+  );
   warn(`Recovery: restoring validated local version ${selected.version} without a new ACME order.`);
 
   return recoverCertificatePublication(dir, domains);
@@ -886,4 +904,17 @@ export function certificateNamesMatch(
     .map((name) => name.slice(4));
 
   return names.length === expected.length && expected.every((name) => names.includes(name));
+}
+
+export function certificateIsCurrent(
+  status: Awaited<ReturnType<typeof certificateStatus>>,
+  domains: readonly string[],
+  now = Date.now(),
+): boolean {
+  return (
+    status.present &&
+    Date.parse(status.certificate.validFrom) <= now &&
+    Date.parse(status.certificate.validTo) > now &&
+    certificateNamesMatch(status.certificate, domains)
+  );
 }

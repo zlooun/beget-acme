@@ -15,6 +15,7 @@ import {
 import { OperationStore } from '../src/core/store.js';
 import { AppError } from '../src/core/errors.js';
 import type { BegetProvider } from '../src/providers/beget.js';
+import { BegetClient } from '../src/providers/beget.js';
 import type { DnsQuery } from '../src/dns/verify.js';
 
 const logger = { info() {}, warn() {}, error() {} };
@@ -109,6 +110,50 @@ test('zone discovery does not swallow authentication or transport failures', asy
       await assert.rejects(discoverZones(config, provider), { code });
     }
   });
+});
+
+test('Beget discovery only tries the parent for a clear negative result', async () => {
+  const config = await loadConfig({
+    ACME_DOMAINS: 'api.example.com',
+    BEGET_USERNAME: 'fixture',
+    BEGET_PASSWORD: 'fixture',
+  });
+  const managed = { status: 'success', result: { is_beget_dns: 1, is_under_control: true } };
+  const unavailable = { error_code: 'METHOD_FAILED' };
+
+  for (const [answer, expected] of [
+    [{ status: 'success', result: {} }, 'BEGET_BAD_RESPONSE'],
+    [{ status: 'success', result: { is_beget_dns: false } }, 'BEGET_BAD_RESPONSE'],
+    [
+      { status: 'success', result: { is_beget_dns: 0, is_under_control: '1' } },
+      'BEGET_BAD_RESPONSE',
+    ],
+    [
+      { status: 'error', errors: [unavailable, { error_code: 'ACCESS_DENIED' }] },
+      'BEGET_ROOT_NOT_MANAGED',
+    ],
+    [{ status: 'error', errors: [unavailable] }, null],
+    [{ status: 'success', result: { is_beget_dns: true, is_under_control: 0 } }, null],
+    [{ status: 'success', result: { is_beget_dns: false, is_under_control: 1 } }, null],
+  ] as const) {
+    let calls = 0;
+    const client = new BegetClient({
+      username: config.username,
+      password: config.password,
+      allowedNames: config.challenges,
+      transport: async () =>
+        Response.json({ status: 'success', answer: ++calls === 1 ? answer : managed }),
+    });
+
+    if (expected) {
+      await assert.rejects(discoverZones(config, client), { code: expected });
+      assert.equal(calls, 1);
+      continue;
+    }
+
+    assert.deepEqual(await discoverZones(config, client), ['example.com']);
+    assert.equal(calls, 2);
+  }
 });
 
 test('setup requires confirmation, persists scope and never writes DNS or account keys', async () => {

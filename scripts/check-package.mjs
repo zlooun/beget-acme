@@ -25,12 +25,41 @@ for (const { path: name } of manifest.files) {
     `Unexpected package file: ${name}`,
   );
   assert(
-    !/(^|\/)(state|output|secrets|node_modules|\.git)(\/|$)|\.(key|pem|p12|pfx)$/.test(name),
+    !/(^|\/)((state|output)(-[^/]*)?|secrets|node_modules|\.git)(\/|$)|\.(key|pem|p12|pfx)$/i.test(
+      name,
+    ),
     `Private runtime file: ${name}`,
   );
+  if (/\.env($|\.)/i.test(name)) {
+    assert(
+      ['.env.example', 'examples/nginx.env.example'].includes(name),
+      `Unexpected env file: ${name}`,
+    );
+  }
 }
 const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'beget-package-'));
 try {
+  // Exercise npm's real pack rules against synthetic secrets outside the working tree.
+  const fixture = path.join(dir, 'fixture');
+  await fs.mkdir(fixture);
+  await fs.copyFile(path.join(root, 'package.json'), path.join(fixture, 'package.json'));
+  for (const file of [
+    'examples/.env',
+    'examples/site-a.env',
+    'docs/en/.env.local',
+    'dist/test.key',
+    'state-a/setup.json',
+    'output-b/privkey.pem',
+  ]) {
+    await fs.mkdir(path.dirname(path.join(fixture, file)), { recursive: true });
+    await fs.writeFile(path.join(fixture, file), 'fixture');
+  }
+  const [probe] = JSON.parse(run(['pack', '--dry-run', '--json', '--ignore-scripts'], fixture));
+  assert.deepEqual(
+    probe.files.map(({ path: name }) => name),
+    ['package.json'],
+  );
+
   const [archive] = JSON.parse(
     run(['pack', '--json', '--ignore-scripts', '--pack-destination', dir]),
   );

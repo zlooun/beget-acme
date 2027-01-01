@@ -12,6 +12,7 @@ import path from 'node:path';
 import { authorizeWrite, requireCredentials, zoneForName } from './config.js';
 import { AppError, fail, messageFor } from './errors.js';
 import {
+  certificateIsCurrent,
   certificateStatus,
   saveCertificate,
   recoverCertificateState,
@@ -181,18 +182,24 @@ export class Application {
     let healthy = true;
 
     for (const environment of ['staging', 'production']) {
-      const status = await certificateStatus(
-        path.join(this.config.outputDir, environment, 'current', 'fullchain.pem'),
-      );
+      const selected = environment === this.config.environment;
+      let status;
 
-      if (
-        environment === this.config.environment &&
-        (!status.present ||
-          Date.parse(status.certificate.validTo) <= Date.now() ||
-          Date.parse(status.certificate.validFrom) > Date.now() ||
-          !certificateNamesMatch(status.certificate, this.config.domains))
-      ) {
-        healthy = false;
+      try {
+        status = await certificateStatus(
+          path.join(this.config.outputDir, environment, 'current', 'fullchain.pem'),
+        );
+      } catch (error) {
+        if (selected || !(error instanceof AppError)) {
+          throw error;
+        }
+
+        this.logger.warn(`${environment}: [${error.code}] ${error.message}`, { code: error.code });
+        continue;
+      }
+
+      if (selected) {
+        healthy = certificateIsCurrent(status, this.config.domains);
       }
 
       this.logger.info(

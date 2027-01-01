@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.2
+
+> **Upgrading from 0.2.0 to 0.2.2** (2027-01-01)
+>
+> Since 0.2.1, `ACME_ACCEPT_DNS_REPLACEMENT` accepts only lowercase `true` or `false`.
+> Replace `yes` with `true` for inspected, dedicated names and `no` with `false`.
+> With matching saved approval, you can omit the variable entirely. Empty values fail.
+> Recreate the container after editing `.env`. Restarting keeps the old environment.
+> Preserve `state`, `output` and any explicit UID/GID settings.
+> See [CONFIG_DNS_CONSENT in Russian](docs/ru/OPERATIONS.md#config_dns_consent) or
+> [in English](docs/en/OPERATIONS.md#config_dns_consent).
+
+- Report Beget authentication failures as `BEGET_AUTH_ERROR` with setup guidance and keep provider error text out of logs.
+- Require a matching private key and parse every certificate in the PEM chain before publication, recovery and health checks.
+- Resume pending publication safely when a backup restored `current` as an empty directory.
+- Restore a saved successful check interval only when the current certificate is valid for the configured domains.
+- Keep health checks scoped to the selected environment and report damaged certificates in the other environment as warnings.
+- Honor ACME rate limits and Retry-After even when the HTTP error body is malformed.
+- Reject ambiguous Beget zone responses and detect foreign authoritative records regardless of nameserver order.
+- Distinguish interrupted Beget responses and DNS-01 NXDOMAIN failures in diagnostics.
+- Avoid echoing unknown CLI arguments and exclude local deployment files from Git, Docker builds and npm packages.
+
 ## 0.2.1
 
 - Default new containers to root for simple startup; allow explicit non-root UID/GID overrides without automatic ownership changes.

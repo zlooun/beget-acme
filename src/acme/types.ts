@@ -1,4 +1,4 @@
-import { object } from '../core/validation.js';
+import { isRecord, object } from '../core/validation.js';
 import { fail } from '../core/errors.js';
 
 export interface Identifier {
@@ -12,6 +12,7 @@ export interface Challenge {
 }
 export interface AcmeDocument {
   accountProblem?: 'deactivated' | 'revoked';
+  dnsProblem?: 'NXDOMAIN';
   status?: string;
   type?: string;
   newNonce?: string;
@@ -24,6 +25,28 @@ export interface AcmeDocument {
   authorizations?: string[];
   wildcard?: boolean;
   challenges?: Challenge[];
+}
+
+/** HTTP status and Retry-After remain authoritative even for malformed problem documents. */
+export function parseProblem(value: unknown): AcmeDocument {
+  if (!isRecord(value)) {
+    return {};
+  }
+
+  const result: AcmeDocument = {};
+
+  if (typeof value.type === 'string') {
+    result.type = value.type;
+  }
+
+  // Recognize fixed account-state messages without retaining arbitrary CA detail.
+  for (const state of ['deactivated', 'revoked'] as const) {
+    if (value.detail === `An account with the provided public key exists but is ${state}`) {
+      result.accountProblem = state;
+    }
+  }
+
+  return result;
 }
 
 /** Validate consumed fields while allowing unrelated protocol extensions. */
@@ -41,13 +64,6 @@ export function parseDocument(value: unknown): AcmeDocument {
 
     return value;
   };
-
-  // Recognize fixed account-state messages without retaining arbitrary CA detail.
-  for (const state of ['deactivated', 'revoked'] as const) {
-    if (data.detail === `An account with the provided public key exists but is ${state}`) {
-      result.accountProblem = state;
-    }
-  }
 
   // Resource states are strings; problem documents may carry an HTTP status number.
   if (typeof data.status === 'string') {
@@ -134,6 +150,15 @@ export function parseDocument(value: unknown): AcmeDocument {
       // Unused challenge types may have different schemas, including no token field.
       if (type !== 'dns-01') {
         return [];
+      }
+
+      if (
+        isRecord(entry.error) &&
+        entry.error.type === 'urn:ietf:params:acme:error:dns' &&
+        typeof entry.error.detail === 'string' &&
+        /\bNXDOMAIN\b/i.test(entry.error.detail)
+      ) {
+        result.dnsProblem = 'NXDOMAIN';
       }
 
       return [

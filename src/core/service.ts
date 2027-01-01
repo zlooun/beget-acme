@@ -1,8 +1,16 @@
+import path from 'node:path';
 import type { Config } from './config.js';
 import { fail, messageFor } from './errors.js';
 import type { Logger } from './logger.js';
 import type { OperationStore } from './store.js';
+import { certificateIsCurrent, certificateStatus } from './store.js';
 import { checkRunning, pause } from './shutdown.js';
+
+async function hasCurrentCertificate(config: Config, now: number) {
+  const file = path.join(config.outputDir, config.environment, 'current', 'fullchain.pem');
+
+  return certificateIsCurrent(await certificateStatus(file), config.domains, now);
+}
 
 /** One sequential loop owns every delay, including startup and recovery failures. */
 export async function runService(
@@ -47,7 +55,8 @@ export async function runService(
           );
         }
 
-        if (!once) {
+        // A saved success can outlive the output volume or the configured domain set.
+        if (!once && (saved.code !== 'OK' || (await hasCurrentCertificate(config, now())))) {
           logger.info(
             `Saved schedule restored; previous result: ${saved.code}; next certificate check at ${new Date(saved.notBefore).toISOString()}. Service is running and waiting.`,
           );

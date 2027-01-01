@@ -19,6 +19,13 @@ async function fixture(fn: (store: OperationStore) => Promise<void>) {
   }
 }
 
+test('rejects a retry timestamp outside the supported Date range', async () => {
+  await fixture(async (store) => {
+    await store.setRetry(Number.MAX_SAFE_INTEGER, 'ACME_RATE_LIMIT');
+    await assert.rejects(store.retryState(), { code: 'RETRY_STATE_INVALID' });
+  });
+});
+
 test('lock is exclusive and released after thrown exception', async () => {
   await fixture(async (store) => {
     await assert.rejects(

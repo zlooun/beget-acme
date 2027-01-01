@@ -403,6 +403,46 @@ test('polling respects Retry-After and deadlines; invalid states stop immediatel
   );
   assert.equal(retryDelay('Thu, 01 Jan 1970 00:00:10 GMT', 2000), 8000);
   assert.equal(retryDelay('garbage'), 2000);
+  assert.equal(retryDelay('9999999999999', 0), 2000);
+  assert.equal(retryDelay('8640000000000', 1000), 2000);
+});
+
+test('authorization polling identifies DNS-01 NXDOMAIN without echoing challenge details', async () => {
+  for (const [type, reason, code] of [
+    ['dns-01', 'NXDOMAIN', 'ACME_DNS_NXDOMAIN'],
+    ['dns-01', 'SERVFAIL', 'ACME_VALIDATION_FAILED'],
+    ['http-01', 'NXDOMAIN', 'ACME_VALIDATION_FAILED'],
+  ] as const) {
+    const client = clientWith(async () =>
+      response({
+        status: 'invalid',
+        challenges: [
+          {
+            type,
+            status: 'invalid',
+            token: 'SECRET',
+            url: origin + '/challenge/SECRET',
+            error: {
+              type: 'urn:ietf:params:acme:error:dns',
+              detail: `DNS problem: ${reason} looking up TXT for SECRET.example.com`,
+            },
+          },
+        ],
+      }),
+    );
+    await assert.rejects(client.poll(origin + '/auth', ['valid'], ['pending']), (error) => {
+      assert(error instanceof AppError);
+      assert.equal(error.code, code);
+      assert.doesNotMatch(`${error.message} ${error.hint}`, /SECRET/);
+
+      if (code === 'ACME_DNS_NXDOMAIN') {
+        assert.match(error.message, /NXDOMAIN/);
+        assert.match(error.hint ?? '', /journal/);
+      }
+
+      return true;
+    });
+  }
 });
 
 test('account signatures support existing EC SEC1 and RSA PKCS1 keys', () => {
@@ -510,6 +550,27 @@ test('numeric problem status preserves HTTP classification and Retry-After witho
       return true;
     });
     assert.equal(calls, 1);
+  }
+});
+
+test('HTTP errors preserve Retry-After even when the response is not an ACME document', async () => {
+  for (const [status, body, code] of [
+    [429, null, 'ACME_RATE_LIMIT'],
+    [429, [], 'ACME_RATE_LIMIT'],
+    [429, { type: null, detail: 'SECRET' }, 'ACME_RATE_LIMIT'],
+    [429, '<html>SECRET</html>', 'ACME_RATE_LIMIT'],
+    [503, { status: null }, 'ACME_HTTP_ERROR'],
+    [400, { status: {}, type: 'urn:ietf:params:acme:error:rateLimited' }, 'ACME_RATE_LIMIT'],
+  ] as const) {
+    const client = clientWith(async () => response(body, status, { 'retry-after': '7200' }));
+    await assert.rejects(client.post(origin + '/new-order', {}), (error) => {
+      assert(error instanceof AppError);
+      assert.equal(error.code, code);
+      assert.equal(error.retryAfterMs, 7200000);
+      assert.doesNotMatch(error.message, /SECRET/);
+
+      return true;
+    });
   }
 });
 

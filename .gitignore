@@ -6,6 +6,8 @@ state/*
 !state/.gitkeep
 output/*
 !output/.gitkeep
+state-*/
+output-*/
 secrets/
 *.pem
 *.key

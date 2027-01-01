@@ -97,7 +97,7 @@ async function main(): Promise<void> {
         '--accept-dns-replacement',
       ].includes(flag)
     ) {
-      fail('CLI_UNKNOWN_OPTION', `Unknown option: ${flag}.`);
+      fail('CLI_UNKNOWN_OPTION', 'Unknown option. Run beget-acme --help for valid options.');
     }
   }
 
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
       'schedule',
     ].includes(command)
   ) {
-    fail('CLI_UNKNOWN_COMMAND', `Unknown command: ${command}.`);
+    fail('CLI_UNKNOWN_COMMAND', 'Unknown command. Run beget-acme --help for available commands.');
   }
 
   if (

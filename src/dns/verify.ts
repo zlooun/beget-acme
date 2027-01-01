@@ -185,6 +185,7 @@ export function assertExactTXT(
 ) {
   const want = new Set(expected);
   const permitted = new Set([...expected, ...permittedStale]);
+  let lag: string | undefined;
 
   for (const { server, records } of rows) {
     for (const [type, values] of Object.entries(records)) {
@@ -212,8 +213,13 @@ export function assertExactTXT(
       new Set(found).size !== want.size ||
       found.some((value) => !want.has(value))
     ) {
-      fail('DNS_NOT_PROPAGATED', `${server}: ${found.length} TXT visible, ${want.size} expected.`);
+      // A later server may report a conflict that must stop the operation immediately.
+      lag ??= `${server}: ${found.length} TXT visible, ${want.size} expected.`;
     }
+  }
+
+  if (lag) {
+    fail('DNS_NOT_PROPAGATED', lag);
   }
 }
 
